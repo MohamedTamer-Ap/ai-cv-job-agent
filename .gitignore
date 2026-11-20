@@ -1,0 +1,21 @@
+
+# API keys and private configuration
+.env
+
+# Python virtual environment
+.venv/
+
+# Python cache files
+__pycache__/
+*.py[cod]
+
+# Personal CVs and private data
+data/
+outputs/
+
+# macOS and editor files
+.DS_Store
+.vscode/
+
+# Candidate profile data
+candidate.json
