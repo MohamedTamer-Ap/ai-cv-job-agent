@@ -85,6 +85,12 @@ def _display_job_detail(result, applications):
             if value
         )
     )
+    description = job.get("full_description", "")
+    if description:
+        with st.expander("Full job description"):
+            st.markdown(description)
+    else:
+        st.info("Full job description is not available for this listing.")
 
     match, assessment = st.columns(2)
     match.metric("Candidate match", f"{evaluation.get('job_match_percentage', 0)}%")

@@ -904,6 +904,7 @@ def rank_jobs_for_candidate(
         ranked_jobs.append({
             **job,
             **report,
+            "full_description": job_details.get("stellenangebotsBeschreibung", ""),
             "experience_required": requirements["experience_required"],
             "education_required": requirements["education_required"],
             "job_level": job_level,
