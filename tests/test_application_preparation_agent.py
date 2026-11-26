@@ -10,6 +10,111 @@ from agents.application_preparation_agent import prepare_application
 
 
 class ApplicationPreparationAgentTests(unittest.TestCase):
+    @patch(
+        "agents.application_preparation_agent.fact_check_generated_content",
+        return_value=([], ["unsupported claim"]),
+    )
+    @patch(
+        "agents.application_preparation_agent."
+        "prepare_application_from_evaluation"
+    )
+    def test_fact_check_rejection_keeps_documents_unavailable(
+        self,
+        prepare_from_evaluation,
+        fact_check,
+    ):
+        candidate = {
+            "name": "Alex",
+            "skills": ["Python"],
+            "summary": "Python developer. Built Python services.",
+        }
+        job = {
+            "job_id": "job-1",
+            "job_title": "Python Developer",
+            "company": "Example",
+            "required_skills": ["Python"],
+        }
+        evaluation = {"job_suitability": {"suitability": "Strong Match"}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "unsupported profile claims"):
+                prepare_application(
+                    candidate,
+                    job,
+                    evaluation,
+                    output_directory=directory,
+                )
+            final_directory = os.path.join(directory, "job-1")
+            self.assertEqual(os.listdir(final_directory), [])
+
+        prepare_from_evaluation.assert_not_called()
+        fact_check.assert_called_once()
+
+    @patch("agents.application_preparation_agent.save_application_record")
+    @patch(
+        "agents.application_preparation_agent."
+        "prepare_application_from_evaluation"
+    )
+    def test_same_company_different_jobs_get_distinct_document_names(
+        self,
+        prepare_from_evaluation,
+        save_application,
+    ):
+        prepare_from_evaluation.return_value = {
+            "candidate_name": "Alex",
+            "job_title": "Developer",
+            "company": "Example",
+            "status": "Prepared",
+            "submission_approved": False,
+        }
+        candidate = {
+            "name": "Alex Candidate",
+            "skills": ["Python"],
+            "summary": "Python developer. Built Python services.",
+        }
+        evaluation = {"job_suitability": {"suitability": "Strong Match"}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            first = prepare_application(
+                candidate,
+                {
+                    "job_id": "job-1",
+                    "job_title": "Developer",
+                    "company": "Example GmbH",
+                    "required_skills": ["Python"],
+                },
+                evaluation,
+                output_directory=directory,
+            )
+            second = prepare_application(
+                candidate,
+                {
+                    "job_id": "job-2",
+                    "job_title": "Senior Developer",
+                    "company": "Example GmbH",
+                    "required_skills": ["Python"],
+                },
+                evaluation,
+                output_directory=directory,
+            )
+
+            self.assertTrue(os.path.isfile(first["tailored_cv_path"]))
+            self.assertTrue(os.path.isfile(second["tailored_cv_path"]))
+            self.assertTrue(os.path.isfile(first["cover_letter_path"]))
+            self.assertTrue(os.path.isfile(second["cover_letter_path"]))
+            self.assertEqual(
+                os.path.basename(first["tailored_cv_path"]),
+                "Alex_Candidate_Example.pdf",
+            )
+            self.assertEqual(
+                os.path.basename(second["tailored_cv_path"]),
+                "Alex_Candidate_Example_2.pdf",
+            )
+            self.assertEqual(
+                os.path.basename(second["cover_letter_path"]),
+                "Alex_Candidate_Example_2_Cover_Letter.pdf",
+            )
+
     @patch("agents.application_preparation_agent.save_application_record")
     @patch(
         "agents.application_preparation_agent."
@@ -39,34 +144,51 @@ class ApplicationPreparationAgentTests(unittest.TestCase):
             "job_title": "Developer",
             "company": "Example",
             "status": "Prepared",
+            "submission_approved": False,
         }
 
         with tempfile.TemporaryDirectory() as directory:
-            result = prepare_application(
-                candidate,
-                job,
-                evaluation,
-                output_directory=directory,
-            )
+            with patch("requests.post") as post:
+                result = prepare_application(
+                    candidate,
+                    job,
+                    evaluation,
+                    output_directory=directory,
+                )
+                post.assert_not_called()
             with open(result["cv_tailoring_plan_path"], encoding="utf-8") as file:
                 tailoring_plan = json.load(file)
-            with open(result["cover_letter_path"], encoding="utf-8") as file:
-                cover_letter = file.read()
+            with pymupdf.open(result["cover_letter_path"]) as letter_document:
+                cover_letter = "\n".join(
+                    page.get_text() for page in letter_document
+                )
             with open(result["application_info_path"], encoding="utf-8") as file:
                 application_info = json.load(file)
             with pymupdf.open(result["tailored_cv_path"]) as cv_document:
                 tailored_cv_text = "\n".join(
                     page.get_text() for page in cv_document
                 )
+            self.assertTrue(os.path.isfile(result["tailored_cv_path"]))
+            self.assertTrue(os.path.isfile(result["cover_letter_path"]))
 
         self.assertEqual(result["application"]["status"], "Prepared")
+        self.assertFalse(result["application"]["submission_approved"])
+        self.assertEqual(
+            os.path.basename(result["tailored_cv_path"]),
+            "Alex_Example.pdf",
+        )
+        self.assertEqual(
+            os.path.basename(result["cover_letter_path"]),
+            "Alex_Example_Cover_Letter.pdf",
+        )
         self.assertIn("Python", cover_letter)
         self.assertEqual(tailoring_plan["skills_to_highlight"], ["Python"])
         self.assertEqual(application_info["candidate"]["name"], "Alex")
         self.assertEqual(application_info["candidate"]["email"], "alex@example.com")
         self.assertEqual(application_info["job"]["job_title"], "Developer")
+        self.assertEqual(application_info["saved_answers"], {})
         self.assertIn("Alex", tailored_cv_text)
-        self.assertIn("Target role: Developer at Example", tailored_cv_text)
+        self.assertNotIn("Target role:", tailored_cv_text)
         self.assertIn("Python", tailored_cv_text)
         self.assertIn("Bachelor's in Computer Science", tailored_cv_text)
         self.assertNotIn("SQL", tailored_cv_text)

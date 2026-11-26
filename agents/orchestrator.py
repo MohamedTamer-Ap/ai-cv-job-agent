@@ -52,6 +52,15 @@ def run_candidate_job_search(
             matching_report=job,
             output_path=None,
         )
+        if job.get("description_complete") is False:
+            suitability = evaluation["job_suitability"]
+            suitability["suitability"] = "Needs Review"
+            suitability["review_reasons"].append(
+                "only a job description snippet was available"
+            )
+            suitability["recommendations"].append(
+                "Review the full original listing before relying on this match."
+            )
         evaluations.append({
             "job": job,
             **evaluation,

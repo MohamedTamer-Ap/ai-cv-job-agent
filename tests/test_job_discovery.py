@@ -48,6 +48,7 @@ class JobDiscoveryTests(unittest.TestCase):
                 "remote_possible": True,
                 "application_url": None,
                 "published_date": None,
+                "source": "bundesagentur",
             }],
         )
 

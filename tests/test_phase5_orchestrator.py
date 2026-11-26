@@ -143,6 +143,52 @@ class Phase5OrchestratorTests(unittest.TestCase):
             "Strong Match",
         )
 
+    def test_partial_description_requires_review_even_with_strong_match(self):
+        candidate = {
+            "name": "Alex",
+            "skills": ["Python", "SQL", "Docker"],
+            "experience": "3 years of software development experience",
+            "education": "Bachelor's in Computer Science",
+        }
+        details = {
+            "stellenangebotsTitel": "Python Developer",
+            "firma": "Example",
+            "stellenangebotsBeschreibung": (
+                "## Expertise\n"
+                "- Required Python\n"
+                "- Required SQL\n"
+                "- Required Docker\n"
+                "- At least 2 years of professional experience\n"
+                "- Bachelor's degree in Computer Science required\n"
+            ),
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            report = run_candidate_job_search(
+                candidate,
+                [{
+                    "job_id": "snippet",
+                    "job_title": "Python Developer",
+                    "description_complete": False,
+                }],
+                details_fetcher=lambda job_id: details,
+                output_path=os.path.join(directory, "phase5.json"),
+            )
+
+        result = report["ranked_jobs"][0]
+        self.assertEqual(
+            result["candidate_evaluation"]["job_match_percentage"],
+            100,
+        )
+        self.assertEqual(
+            result["job_suitability"]["suitability"],
+            "Needs Review",
+        )
+        self.assertIn(
+            "only a job description snippet was available",
+            result["job_suitability"]["review_reasons"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

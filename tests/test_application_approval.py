@@ -1,10 +1,12 @@
 import unittest
 import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 from agents.application_preparation_agent import prepare_application
 from app.application_tracker import (
     approve_application_by_job,
+    record_execution_result_by_job,
     update_application_by_job,
     update_application_status,
 )
@@ -57,6 +59,136 @@ class ApplicationApprovalTests(unittest.TestCase):
             )["status"],
             "Applied",
         )
+
+    def test_execution_agent_can_record_applied_only_after_approval(self):
+        self.application["submission_approved"] = True
+
+        with self.assertRaisesRegex(ValueError, "receipt reference"):
+            update_application_status(
+                self.application,
+                "Applied",
+                execution_submission_confirmed=True,
+            )
+
+        self.assertEqual(self.application["status"], "Prepared")
+
+    def test_tracker_marks_applied_only_after_valid_receipt(self):
+        self.application.update({
+            "candidate_name": "Alex",
+            "job_title": "Developer",
+            "company": "Example",
+            "job_id": "job-1",
+            "submission_approved": True,
+        })
+        applications = [self.application]
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            screenshot = Path(temporary_directory) / "confirmation.png"
+            screenshot.write_bytes(b"confirmation")
+            execution_result = {
+                "status": "submitted",
+                "mode": "FILL_AND_PAUSE",
+                "execution_timestamp": "2026-11-24T12:00:00+00:00",
+                "screenshot_paths": [str(screenshot)],
+                "receipt": {
+                    "reference_id": "MOCK-ABC123",
+                    "timestamp": "2026-11-24T12:00:01+00:00",
+                    "job_id": "job-1",
+                    "job_title": "Developer",
+                    "company": "Example",
+                },
+            }
+            with (
+                patch(
+                    "app.application_tracker.get_all_applications",
+                    return_value=applications,
+                ),
+                patch("app.application_tracker.save_application_record"),
+            ):
+                updated = record_execution_result_by_job(
+                    "Alex", "Developer", "Example", execution_result
+                )
+
+        self.assertEqual(updated["status"], "Applied")
+        self.assertEqual(updated["submission_receipt_id"], "MOCK-ABC123")
+        self.assertEqual(
+            updated["submission_receipt_timestamp"],
+            "2026-11-24T12:00:01+00:00",
+        )
+        self.assertEqual(
+            updated["submission_confirmation_screenshot"],
+            str(screenshot),
+        )
+
+    def test_tracker_marks_submission_unconfirmed_without_receipt(self):
+        self.application.update({
+            "candidate_name": "Alex",
+            "job_title": "Developer",
+            "company": "Example",
+            "submission_approved": True,
+        })
+        applications = [self.application]
+        with (
+            patch(
+                "app.application_tracker.get_all_applications",
+                return_value=applications,
+            ),
+            patch("app.application_tracker.save_application_record"),
+        ):
+            updated = record_execution_result_by_job(
+                "Alex",
+                "Developer",
+                "Example",
+                {
+                    "status": "unconfirmed",
+                    "mode": "AUTO_SUBMIT",
+                    "execution_timestamp": "2026-11-24T12:00:00+00:00",
+                    "receipt": None,
+                    "screenshot_paths": ["/tmp/unconfirmed.png"],
+                },
+            )
+
+        self.assertEqual(updated["status"], "Unconfirmed")
+        self.assertNotIn("applied_at", updated)
+        self.assertNotIn("submission_receipt_id", updated)
+        self.assertIn("could not be confirmed", updated["submission_warning"])
+
+    def test_tracker_rejects_receipt_for_different_job(self):
+        self.application.update({
+            "candidate_name": "Alex",
+            "job_title": "Developer",
+            "company": "Example",
+            "job_id": "job-1",
+            "submission_approved": True,
+        })
+        applications = [self.application]
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            screenshot = Path(temporary_directory) / "confirmation.png"
+            screenshot.write_bytes(b"confirmation")
+            with (
+                patch(
+                    "app.application_tracker.get_all_applications",
+                    return_value=applications,
+                ),
+                patch("app.application_tracker.save_application_record"),
+            ):
+                updated = record_execution_result_by_job(
+                    "Alex",
+                    "Developer",
+                    "Example",
+                    {
+                        "status": "submitted",
+                        "receipt": {
+                            "reference_id": "MOCK-ABC123",
+                            "timestamp": "2026-11-24T12:00:01+00:00",
+                            "job_id": "another-job",
+                            "job_title": "Different role",
+                            "company": "Other",
+                        },
+                        "screenshot_paths": [str(screenshot)],
+                    },
+                )
+
+        self.assertEqual(updated["status"], "Unconfirmed")
 
     def test_only_prepared_applications_can_be_approved(self):
         self.application["status"] = "Rejected"
@@ -161,6 +293,7 @@ class ApplicationApprovalTests(unittest.TestCase):
             self.assertFalse(
                 preparation["application"]["submission_approved"]
             )
+            self.assertTrue(preparation["application"]["verification"]["passed"])
             self.assertEqual(
                 preparation["application"]["match_review"],
                 {

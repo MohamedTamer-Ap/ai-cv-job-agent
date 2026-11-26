@@ -75,7 +75,8 @@ def extract_job_details(api_response):
             "location": location,
             "remote_possible": job.get("homeofficemoeglich", False),
             "application_url": job.get("externeURL"),
-            "published_date": job.get("datumErsteVeroeffentlichung")
+            "published_date": job.get("datumErsteVeroeffentlichung"),
+            "source": "bundesagentur"
         }
 
         clean_jobs.append(clean_job)
@@ -116,6 +117,77 @@ def search_multiple_job_titles(
     return all_jobs
 
 
+def search_partner_job_titles(
+    keywords=JOB_SEARCH_TERMS,
+    location="",
+    size=10,
+):
+    from app.job_providers import search_partner_api
+
+    all_jobs = []
+    for keyword in keywords:
+        print(f"Searching approved partner for: {keyword}")
+        all_jobs.extend(
+            search_partner_api(
+                keyword=keyword,
+                location=location,
+                size=size,
+            )
+        )
+    return all_jobs
+
+
+def search_provider_job_titles(
+    provider,
+    keywords=JOB_SEARCH_TERMS,
+    location="",
+    size=10,
+    greenhouse_boards=(),
+    lever_boards=(),
+):
+    from app.job_providers import (
+        search_adzuna,
+        search_arbeitnow_jobs,
+        search_jooble,
+        search_partner_api,
+        search_public_job_sources,
+    )
+
+    if provider == "public_apis":
+        return search_public_job_sources(
+            keywords=keywords,
+            location=location,
+            size=size,
+            greenhouse_boards=greenhouse_boards,
+            lever_boards=lever_boards,
+        )
+
+    if provider == "arbeitnow":
+        print("Searching Arbeitnow for selected job terms")
+        return search_arbeitnow_jobs(
+            keywords=keywords,
+            location=location,
+            size=size,
+        )
+
+    providers = {
+        "adzuna": search_adzuna,
+        "jooble": search_jooble,
+        "approved_partner": search_partner_api,
+    }
+    search = providers.get(provider)
+    if search is None:
+        raise ValueError(f"Unknown job provider: {provider}")
+
+    all_jobs = []
+    for keyword in keywords:
+        print(f"Searching {provider} for: {keyword}")
+        all_jobs.extend(
+            search(keyword=keyword, location=location, size=size)
+        )
+    return all_jobs
+
+
 def remove_duplicate_jobs(jobs):
     """
     Remove duplicate job listings.
@@ -129,9 +201,26 @@ def remove_duplicate_jobs(jobs):
 
     for job in jobs:
         job_id = job.get("job_id")
+        source = str(job.get("source") or "unknown").strip().casefold()
+        application_url = str(job.get("application_url") or "").strip()
+        if application_url:
+            application_url = application_url.split("?", 1)[0].rstrip("/").casefold()
 
-        if job_id:
-            unique_key = ("id", str(job_id).strip().casefold())
+        if application_url:
+            unique_key = ("url", application_url)
+        elif all(job.get(key) for key in ("job_title", "company")):
+            unique_key = (
+                "details",
+                " ".join(str(job.get("job_title") or "").split()).casefold(),
+                " ".join(str(job.get("company") or "").split()).casefold(),
+                " ".join(str(job.get("location") or "").split()).casefold(),
+            )
+        elif job_id:
+            unique_key = (
+                "id",
+                source,
+                str(job_id).strip().casefold(),
+            )
         else:
             unique_key = (
                 "details",
@@ -343,6 +432,7 @@ def classify_description_heading(line):
         ),
         "benefits": (
             "benefits", "your benefits", "what we offer",
+            "we offer", "our benefits",
             "wir bieten", "was wir bieten", "was wir dir bieten",
             "was wir ihnen bieten", "das bieten wir",
             "deine benefits"
@@ -357,10 +447,12 @@ def classify_description_heading(line):
     return None
 
 
+
 def extract_experience_requirement(text):
     experience_pattern = re.compile(
         r"\b("
-        r"berufserfahrung|berufspraxis|"
+        r"berufserfahrung|berufspraxis|projekterfahrung|"
+        r"project\s+experience|"
         r"(?:professional|relevant|practical|proven|extensive|"
         r"several years of)?\s*experience|"
         r"years?(?:'|’)?\s+(?:of\s+)?(?:professional\s+|relevant\s+)?experience|"
@@ -376,6 +468,7 @@ def extract_experience_requirement(text):
             return statement
 
     return ""
+
 
 
 def extract_education_requirement(text):
@@ -515,6 +608,11 @@ def extract_classified_skills(statements):
         "vue", "django", "flask", "fastapi", "php", "mysql", "redis",
         "cassandra", "sqlite", "docker", "aws", "azure", "git", "linux",
         "html", "css", "spring", "powershell", "odoo", "erp",
+        "ruby", "neo4j", "graph database", "graph databases",
+        "natural language processing", "nlp",
+        "large language models", "llm", "llms",
+        "ai models", "artificial intelligence",
+        "rest api", "restful api", "restful apis",
     )
     level_weights = {
         "Required": 4,
@@ -556,7 +654,9 @@ def normalize_candidate_skill(skill):
         "restful api": "api",
         "database": "databases",
         "golang": "go",
-        "nodejs": "node.js"
+        "nodejs": "node.js",
+        "nlp": "natural language processing",
+        "natural language processing": "natural language processing",
     }
 
     normalized = skill.strip().casefold()
@@ -870,7 +970,15 @@ def rank_jobs_for_candidate(
             })
             continue
 
-        job_details = details_fetcher(job.get("job_id"))
+        full_description = job.get("full_description")
+        if isinstance(full_description, str) and full_description.strip():
+            job_details = {
+                "stellenangebotsTitel": job.get("job_title"),
+                "firma": job.get("company"),
+                "stellenangebotsBeschreibung": full_description,
+            }
+        else:
+            job_details = details_fetcher(job.get("job_id"))
 
         if not job_details:
             skipped_jobs.append({
@@ -905,6 +1013,7 @@ def rank_jobs_for_candidate(
             **job,
             **report,
             "full_description": job_details.get("stellenangebotsBeschreibung", ""),
+            "description_complete": job.get("description_complete", True),
             "experience_required": requirements["experience_required"],
             "education_required": requirements["education_required"],
             "job_level": job_level,
